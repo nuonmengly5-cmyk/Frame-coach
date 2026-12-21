@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frame Coach</title>
+<meta name="claude:search" content="A phone camera app that coaches your composition live. It scans the scene for the main subject and light, draws a suggested frame, and tells you where to move, tilt or step. The shutter turns green when you are lined up. Similar to camera coach apps like Framed.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#000000">
+<style>
+:root{--bg:#000;--fg:#fff;--ok:#5ef08a;--warn:#ffd24a;--mute:#ffffffb0;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#000;--fg:#fff}}
+:root[data-theme="dark"]{--bg:#000;--fg:#fff}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column;align-items:center}
+#tip{min-height:52px;display:flex;align-items:center;justify-content:center;padding:8px 16px;font-size:18px;font-weight:600;text-align:center}
+#tip.ok{color:var(--ok)}#tip.warn{color:var(--warn)}
+#stage{position:relative;width:min(100vw,60vh);aspect-ratio:3/4;background:#111;overflow:hidden;border-radius:14px}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#grid{position:absolute;inset:0;pointer-events:none;background:
+linear-gradient(#fff4,#fff4) 33.33% 0/1px 100% no-repeat,linear-gradient(#fff4,#fff4) 66.66% 0/1px 100% no-repeat,
+linear-gradient(#fff4,#fff4) 0 33.33%/100% 1px no-repeat,linear-gradient(#fff4,#fff4) 0 66.66%/100% 1px no-repeat}
+#box{position:absolute;border:2px solid var(--warn);border-radius:10px;pointer-events:none;transition:all .25s ease}
+#box.ok{border-color:var(--ok)}
+#dot{position:absolute;width:18px;height:18px;margin:-9px;border-radius:50%;border:2px solid var(--fg);pointer-events:none;transition:all .25s ease}
+#bar{display:flex;align-items:center;justify-content:space-around;width:min(100vw,60vh);padding:14px 0}
+button{font:inherit;color:var(--fg);background:#ffffff22;border:0;border-radius:50%;width:52px;height:52px;font-size:22px}
+#shut{width:76px;height:76px;background:var(--fg);border:5px solid #888;transition:all .2s}
+#shut.ok{border-color:var(--ok);box-shadow:0 0 0 4px #5ef08a66}
+#intro,#view{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;z-index:5}
+#intro p{color:var(--mute);max-width:320px;margin:0}
+.big{width:auto;height:auto;border-radius:28px;padding:14px 28px;font-size:18px;background:var(--ok);color:#000;font-weight:700}
+.row{display:flex;gap:12px}
+#view img{max-width:100%;max-height:68%;border-radius:12px}
+#view[hidden],#intro[hidden]{display:none}
+#err{color:var(--warn)}
+</style>
+</head>
+<body>
+<div id="tip">Point at your subject</div>
+<div id="stage">
+  <video id="v" playsinline muted></video>
+  <div id="grid"></div>
+  <div id="box" style="left:25%;top:25%;width:50%;height:50%"></div>
+  <div id="dot"></div>
+</div>
+<div id="bar">
+  <button id="gbtn" aria-label="Toggle grid">▦</button>
+  <button id="shut" aria-label="Take photo"></button>
+  <button id="flip" aria-label="Flip camera">⟲</button>
+</div>
+
+<div id="intro">
+  <h1 style="margin:0">Frame Coach</h1>
+  <p>Point your camera and it finds the shot: it reads the light and the subject, then tells you where to move. When the shutter turns green, you’re lined up.</p>
+  <button class="big" id="go">Start camera</button>
+  <p id="err"></p>
+  <p style="font-size:13px">Everything is analysed on your phone. Nothing is uploaded.</p>
+</div>
+
+<div id="view" hidden>
+  <img id="shot" alt="Your photo">
+  <p style="color:var(--mute);margin:0;font-size:14px">Press and hold the photo, then choose Save to Photos.</p>
+  <div class="row"><button class="big" id="share">Share / Save</button><button class="big" id="close" style="background:#ffffff22;color:var(--fg)">Back</button></div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const v=$('v'),box=$('box'),dot=$('dot'),tip=$('tip'),shut=$('shut');
+let stream=null,facing='environment',timer=null,blob=null;
+const S={cx:.5,cy:.5,w:.5,h:.5};
+const A=document.createElement('canvas');A.width=48;A.height=64;
+const ax=A.getContext('2d',{willReadFrequently:true});
+
+function crop(){const w=v.videoWidth,h=v.videoHeight;let sw=w,sh=w*4/3;if(sh>h){sh=h;sw=h*3/4}return[(w-sw)/2,(h-sh)/2,sw,sh]}
+
+async function start(){
+  try{
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1440}},audio:false});
+    v.srcObject=stream;await v.play();
+    v.style.transform=facing==='user'?'scaleX(-1)':'';
+    $('intro').hidden=true;loop();
+  }catch(e){
+    $('err').textContent='The camera couldn’t start. Allow camera access, and open this page directly in Chrome or Safari.';
+  }
+}
+
+function loop(){clearTimeout(timer);if(!stream)return;try{analyze()}catch(e){}timer=setTimeout(loop,250)}
+
+function analyze(){
+  if(!v.videoWidth)return;
+  const[sx,sy,sw,sh]=crop();
+  ax.drawImage(v,sx,sy,sw,sh,0,0,48,64);
+  const d=ax.getImageData(0,0,48,64).data,W=48,H=64,L=new Float32Array(W*H);
+  let m=0;
+  for(let i=0;i<W*H;i++){L[i]=.299*d[i*4]+.587*d[i*4+1]+.114*d[i*4+2];m+=L[i]}
+  m/=W*H;
+  const sal=new Float32Array(W*H);let t=0,X=0,Y=0;
+  for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){
+    const i=y*W+x;
+    const g=Math.abs(L[i+1]-L[i-1])+Math.abs(L[i+W]-L[i-W]);
+    const e=Math.min(Math.min(x,W-1-x),Math.min(y,H-1-y))/8;
+    const q=(g*.5+Math.abs(L[i]-m))*Math.min(1,.4+e*.6);
+    sal[i]=q*q;t+=sal[i];X+=sal[i]*x;Y+=sal[i]*y;
+  }
+  const flat=Math.sqrt(t/(W*H))<6;
+  let cx=.5,cy=.5,w=.5,h=.5;
+  if(t>0&&!flat){
+    cx=X/t/W;cy=Y/t/H;let vx=0,vy=0;
+    for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const q=sal[y*W+x];vx+=q*(x/W-cx)**2;vy+=q*(y/H-cy)**2}
+    w=Math.min(.95,Math.max(.25,4*Math.sqrt(vx/t)));
+    h=Math.min(.95,Math.max(.25,4*Math.sqrt(vy/t)));
+  }
+  if(facing==='user')cx=1-cx;
+  const k=.35;
+  S.cx+=(cx-S.cx)*k;S.cy+=(cy-S.cy)*k;S.w+=(w-S.w)*k;S.h+=(h-S.h)*k;
+
+  // nearest rule-of-thirds point
+  const tx=S.cx<.5?1/3:2/3, ty=S.cy<.5?1/3:2/3;
+  const dx=S.cx-tx, dy=S.cy-ty;
+
+  let msg='',ok=false;
+  if(m<55)msg='Too dark: find more light';
+  else if(m>205)msg='Very bright: shade the lens or turn away from the light';
+  else if(flat)msg='Point at a subject';
+  else if(S.w<.3&&S.h<.3)msg='Subject is small: step closer';
+  else if(S.w>.9&&S.h>.9)msg='Step back for some breathing room';
+  else if(Math.abs(dx)>.08)msg=dx<0?'Pan left ←':'Pan right →';
+  else if(Math.abs(dy)>.08)msg=dy<0?'Tilt up ↑':'Tilt down ↓';
+  else{msg='Nice shot! Take it';ok=true}
+
+  tip.textContent=msg;tip.className=ok?'ok':'warn';
+  shut.classList.toggle('ok',ok);box.classList.toggle('ok',ok);
+  const bw=Math.min(S.w,.95),bh=Math.min(S.h,.95);
+  const l=Math.max(0,Math.min(1-bw,S.cx-bw/2)),tp=Math.max(0,Math.min(1-bh,S.cy-bh/2));
+  box.style.left=l*100+'%';box.style.top=tp*100+'%';box.style.width=bw*100+'%';box.style.height=bh*100+'%';
+  dot.style.left=tx*100+'%';dot.style.top=ty*100+'%';
+}
+
+shut.onclick=()=>{
+  if(!v.videoWidth)return;
+  const[sx,sy,sw,sh]=crop();
+  const c=document.createElement('canvas');c.width=sw;c.height=sh;
+  const x=c.getContext('2d');
+  if(facing==='user'){x.translate(sw,0);x.scale(-1,1)}
+  x.drawImage(v,sx,sy,sw,sh,0,0,sw,sh);
+  c.toBlob(b=>{blob=b;$('shot').src=URL.createObjectURL(b);$('view').hidden=false},'image/jpeg',.92);
+};
+$('close').onclick=()=>{$('view').hidden=true};
+$('share').onclick=async()=>{
+  try{
+    const f=new File([blob],'frame-coach.jpg',{type:'image/jpeg'});
+    if(navigator.canShare&&navigator.canShare({files:[f]}))await navigator.share({files:[f]});
+  }catch(e){}
+};
+$('flip').onclick=()=>{facing=facing==='user'?'environment':'user';start()};
+$('gbtn').onclick=()=>{const g=$('grid');g.style.display=g.style.display==='none'?'':'none'};
+$('go').onclick=start;
+</script>
+</body>
+</html>
